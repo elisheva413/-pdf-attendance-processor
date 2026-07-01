@@ -43,12 +43,9 @@ def run(input_pdf: Path, output_dir: Path | None = None, container: AppContainer
     report = container.transformation_service.transform(report)
 
     logger.info("Rendering ...")
-    for renderer in container.renderers:
-        try:
-            out = renderer.render(report, output_dir)
-            logger.info("  -> %s", out)
-        except Exception as exc:
-            logger.warning("  Renderer %s failed: %s", type(renderer).__name__, exc)
+    for renderer in (HtmlRenderer(), ExcelRenderer(), PdfRenderer()):
+        out = renderer.render(report, output_dir)
+        logger.info("  -> %s", out)
 
     logger.info("Done.")
 
