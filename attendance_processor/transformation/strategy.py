@@ -20,6 +20,7 @@ from abc import ABC, abstractmethod
 from datetime import date, time
 
 from config.rules import OvertimeThresholds, ReportTransformationRules
+from domain.errors import RulesViolationError
 from domain.models import AttendanceRow, BreakRecord, OvertimeBuckets, TimeRange
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,43 @@ class TransformationStrategy(ABC):
         return TimeRange(entry=new_entry, exit=new_exit)
 
 
+class ValidatingStrategyDecorator(TransformationStrategy):
+    """Decorator that validates transformed rows and raises on rule violations."""
+
+    def __init__(self, inner: TransformationStrategy) -> None:
+        self._inner = inner
+
+    def transform_row(self, row: AttendanceRow, rules: ReportTransformationRules) -> AttendanceRow:
+        transformed = self._inner.transform_row(row, rules)
+        violations = self._audit_row(transformed, rules)
+        if violations:
+            raise RulesViolationError(violations)
+        return transformed
+
+    @staticmethod
+    def _audit_row(row: AttendanceRow, rules: ReportTransformationRules) -> list[str]:
+        issues: list[str] = []
+
+        if row.clock.exit <= row.clock.entry:
+            issues.append("clock must satisfy exit > entry")
+
+        if row.clock.entry < rules.workday.earliest_entry or row.clock.entry > rules.workday.latest_entry:
+            issues.append("entry time is outside allowed bounds")
+
+        if row.clock.exit < rules.workday.earliest_exit or row.clock.exit > rules.workday.latest_exit:
+            issues.append("exit time is outside allowed bounds")
+
+        if row.break_rec is not None:
+            dur = row.break_rec.duration_min
+            if dur < rules.min_break_minutes or dur > rules.max_break_minutes:
+                issues.append("break duration is outside allowed bounds")
+
+            if row.break_rec.clock.entry < row.clock.entry or row.break_rec.clock.exit > row.clock.exit:
+                issues.append("break clock must be inside shift bounds")
+
+        return issues
+
+
 # ---------------------------------------------------------------------------
 # TYPE_A — entry/exit jitter only, break unchanged
 # ---------------------------------------------------------------------------
@@ -138,7 +176,6 @@ class TypeBTransformationStrategy(TransformationStrategy):
             if brk_end > brk_start:
                 actual = brk_end.hour * 60 + brk_end.minute - brk_start.hour * 60 - brk_start.minute
                 new_break_rec = BreakRecord(
-                    break_type   = row.break_rec.break_type,
                     clock        = TimeRange(entry=brk_start, exit=brk_end),
                     duration_min = actual,
                 )

@@ -37,8 +37,11 @@ from domain.models import (
     TimeRange,
 )
 from errors import UnknownReportTypeError
+from errors import RulesViolationError
 from transformation.service import TransformationService, _rebuild_summary
 from transformation.strategy import (
+    ValidatingStrategyDecorator,
+    TransformationStrategy,
     TypeATransformationStrategy,
     TypeBTransformationStrategy,
     _clamp_time,
@@ -279,6 +282,27 @@ class TestTypeBStrategy:
         assert new_row.total_hours >= 0.0
 
 
+class TestValidatingDecorator:
+    def test_raises_on_invalid_clock(self):
+        class BadStrategy(TransformationStrategy):
+            def transform_row(self, row, rules):
+                return AttendanceRow(
+                    row_date=row.row_date,
+                    day_name=row.day_name,
+                    clock=TimeRange(entry=time(10, 0), exit=time(10, 1)),
+                    total_hours=row.total_hours,
+                    location=row.location,
+                    break_rec=row.break_rec,
+                    overtime=row.overtime,
+                    notes=row.notes,
+                )
+
+        row = _make_type_b_row(entry=time(8, 0), exit_=time(17, 0))
+        decorated = ValidatingStrategyDecorator(BadStrategy())
+        with pytest.raises(RulesViolationError):
+            decorated.transform_row(row, TYPE_B_RULES)
+
+
 # ---------------------------------------------------------------------------
 # TransformationService
 # ---------------------------------------------------------------------------
@@ -358,6 +382,29 @@ class TestTransformationService:
         from parsers.type_a_parser import TypeAParser
 
         registry = TypeRegistry()
+
+    def test_fallback_to_original_row_on_transformation_error(self):
+        from registry import TypeRegistry
+        from parsers.type_b_parser import TypeBParser
+
+        class FailingStrategy:
+            def transform_row(self, row, rules):
+                raise RulesViolationError(["forced failure for test"])
+
+        registry = TypeRegistry()
+        registry.register(
+            "TYPE_B",
+            parser=TypeBParser(),
+            strategy=FailingStrategy(),
+            rules=TYPE_B_RULES,
+        )
+
+        service = TransformationService(registry=registry)
+        report = _make_report("TYPE_B", n_rows=2)
+        result = service.transform(report)
+
+        assert result.rows == report.rows
+        assert result.summary.total_days == len(report.rows)
         registry.register("SPY",
             parser=TypeAParser(),
             strategy=SpyStrategy(),

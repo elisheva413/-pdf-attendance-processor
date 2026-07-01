@@ -95,6 +95,7 @@ class TypeRegistry:
         from parsers.type_a_parser import TypeAParser
         from parsers.type_b_parser import TypeBParser
         from transformation.strategy import (
+            ValidatingStrategyDecorator,
             TypeATransformationStrategy,
             TypeBTransformationStrategy,
         )
@@ -103,13 +104,13 @@ class TypeRegistry:
         registry.register(
             "TYPE_A",
             parser=TypeAParser(),
-            strategy=TypeATransformationStrategy(),
+            strategy=ValidatingStrategyDecorator(TypeATransformationStrategy()),
             rules=TYPE_A_RULES,
         )
         registry.register(
             "TYPE_B",
             parser=TypeBParser(),
-            strategy=TypeBTransformationStrategy(),
+            strategy=ValidatingStrategyDecorator(TypeBTransformationStrategy()),
             rules=TYPE_B_RULES,
         )
 

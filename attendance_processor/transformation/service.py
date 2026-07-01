@@ -10,6 +10,7 @@ import logging
 from typing import Optional
 
 from attendance_processor.registry import TypeRegistry
+from domain.errors import TransformationError
 from domain.models import AttendanceReport, AttendanceRow, ReportSummary
 
 logger = logging.getLogger(__name__)
@@ -31,15 +32,28 @@ class TransformationService:
 
         rules    = self._registry.get_rules(report.report_type)
         strategy = self._registry.get_strategy(report.report_type)
-        new_rows = tuple(strategy.transform_row(row, rules) for row in report.rows)
-        new_summary = _rebuild_summary(report.summary, new_rows)
+        new_rows: list[AttendanceRow] = []
+        for row in report.rows:
+            try:
+                new_rows.append(strategy.transform_row(row, rules))
+            except TransformationError as exc:
+                logger.warning(
+                    "Transformation fallback for %s (%s): %s",
+                    row.row_date,
+                    report.report_type,
+                    exc,
+                )
+                new_rows.append(row)
+
+        new_rows_tuple = tuple(new_rows)
+        new_summary = _rebuild_summary(report.summary, new_rows_tuple)
 
         logger.debug("TransformationService.transform: done  type=%s  rows=%d  total_h=%.2f",
-                    report.report_type, len(new_rows), new_summary.total_hours or 0)
+                    report.report_type, len(new_rows_tuple), new_summary.total_hours or 0)
 
         return AttendanceReport(
             report_type=report.report_type,
-            rows=new_rows,
+            rows=new_rows_tuple,
             summary=new_summary,
         )
 
