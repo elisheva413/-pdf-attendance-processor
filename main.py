@@ -8,14 +8,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent / "attendance_processor"))
 
-from attendance_processor.container import AppContainer, AppConfig
+from attendance_processor.ingestion.pdf_extractor import PDFExtractor, PDFExtractorConfig
+from attendance_processor.classification.classifier import Classifier
+from attendance_processor.parsers.parser_factory import ParserFactory
+from attendance_processor.transformation.service import TransformationService
+from attendance_processor.generation.html_renderer import HtmlRenderer
+from attendance_processor.generation.pdf_renderer import PdfRenderer
+from attendance_processor.generation.excel_renderer import ExcelRenderer
+from attendance_processor.config.logging_config import setup_logging
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s  %(levelname)-8s  %(message)s",
-    datefmt="%H:%M:%S",
-    stream=sys.stderr,
-)
+setup_logging(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
