@@ -7,13 +7,31 @@ TransformationService — applies row-level jitter and rebuilds the summary.
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Optional, Protocol
 
 from attendance_processor.registry import TypeRegistry
 from domain.errors import TransformationError
 from domain.models import AttendanceReport, AttendanceRow, ReportSummary
 
 logger = logging.getLogger(__name__)
+
+
+class TransformationObserver(Protocol):
+    """Observer interface for transformation row-level events."""
+
+    def on_row_transformed(
+        self,
+        report_type: str,
+        original: AttendanceRow,
+        transformed: AttendanceRow,
+    ) -> None: ...
+
+    def on_row_fallback(
+        self,
+        report_type: str,
+        original: AttendanceRow,
+        error: Exception,
+    ) -> None: ...
 
 
 class TransformationService:
@@ -23,8 +41,43 @@ class TransformationService:
     Inject a custom TypeRegistry for testing or to support extra types.
     """
 
-    def __init__(self, registry: TypeRegistry | None = None) -> None:
+    def __init__(
+        self,
+        registry: TypeRegistry | None = None,
+        observers: list[TransformationObserver] | None = None,
+    ) -> None:
         self._registry = registry or TypeRegistry.default()
+        self._observers: list[TransformationObserver] = list(observers or [])
+
+    def add_observer(self, observer: TransformationObserver) -> None:
+        self._observers.append(observer)
+
+    def remove_observer(self, observer: TransformationObserver) -> None:
+        self._observers = [o for o in self._observers if o is not observer]
+
+    def _notify_transformed(
+        self,
+        report_type: str,
+        original: AttendanceRow,
+        transformed: AttendanceRow,
+    ) -> None:
+        for obs in self._observers:
+            try:
+                obs.on_row_transformed(report_type, original, transformed)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Observer failed on transformed event: %s", exc)
+
+    def _notify_fallback(
+        self,
+        report_type: str,
+        original: AttendanceRow,
+        error: Exception,
+    ) -> None:
+        for obs in self._observers:
+            try:
+                obs.on_row_fallback(report_type, original, error)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Observer failed on fallback event: %s", exc)
 
     def transform(self, report: AttendanceReport) -> AttendanceReport:
         logger.debug("TransformationService.transform: starting  type=%s  rows=%d",
@@ -35,7 +88,9 @@ class TransformationService:
         new_rows: list[AttendanceRow] = []
         for row in report.rows:
             try:
-                new_rows.append(strategy.transform_row(row, rules))
+                transformed = strategy.transform_row(row, rules)
+                new_rows.append(transformed)
+                self._notify_transformed(report.report_type, row, transformed)
             except TransformationError as exc:
                 logger.warning(
                     "Transformation fallback for %s (%s): %s",
@@ -44,6 +99,7 @@ class TransformationService:
                     exc,
                 )
                 new_rows.append(row)
+                self._notify_fallback(report.report_type, row, exc)
 
         new_rows_tuple = tuple(new_rows)
         new_summary = _rebuild_summary(report.summary, new_rows_tuple)

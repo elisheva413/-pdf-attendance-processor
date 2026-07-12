@@ -1,4 +1,4 @@
-"""
+﻿"""
 tests/unit/test_transformation.py
 ===================================
 Unit tests for the transformation layer.
@@ -382,6 +382,21 @@ class TestTransformationService:
         from parsers.type_a_parser import TypeAParser
 
         registry = TypeRegistry()
+        registry.register(
+            "SPY",
+            parser=TypeAParser(),
+            strategy=SpyStrategy(),
+            rules=TYPE_A_RULES,
+        )
+
+        svc = TransformationService(registry=registry)
+        report = AttendanceReport(
+            report_type="SPY",
+            rows=(_make_type_a_row(),),
+            summary=ReportSummary(),
+        )
+        svc.transform(report)
+        assert len(calls) == 1
 
     def test_fallback_to_original_row_on_transformation_error(self):
         from registry import TypeRegistry
@@ -405,19 +420,59 @@ class TestTransformationService:
 
         assert result.rows == report.rows
         assert result.summary.total_days == len(report.rows)
-        registry.register("SPY",
-            parser=TypeAParser(),
-            strategy=SpyStrategy(),
-            rules=TYPE_A_RULES,
+
+    def test_observer_notified_on_transformed_row(self):
+        events = []
+
+        class SpyObserver:
+            def on_row_transformed(self, report_type, original, transformed):
+                events.append(("ok", report_type, original, transformed))
+
+            def on_row_fallback(self, report_type, original, error):
+                events.append(("fallback", report_type, original, error))
+
+        svc = TransformationService(observers=[SpyObserver()])
+        report = _make_report("TYPE_B", n_rows=1)
+        result = svc.transform(report)
+
+        assert len(events) == 1
+        assert events[0][0] == "ok"
+        assert events[0][1] == "TYPE_B"
+        assert result.rows[0].clock.exit > result.rows[0].clock.entry
+
+    def test_observer_notified_on_fallback(self):
+        from registry import TypeRegistry
+        from parsers.type_b_parser import TypeBParser
+
+        events = []
+
+        class SpyObserver:
+            def on_row_transformed(self, report_type, original, transformed):
+                events.append(("ok", report_type, original, transformed))
+
+            def on_row_fallback(self, report_type, original, error):
+                events.append(("fallback", report_type, original, error))
+
+        class FailingStrategy:
+            def transform_row(self, row, rules):
+                raise RulesViolationError(["forced failure for observer test"])
+
+        registry = TypeRegistry()
+        registry.register(
+            "TYPE_B",
+            parser=TypeBParser(),
+            strategy=FailingStrategy(),
+            rules=TYPE_B_RULES,
         )
-        svc = TransformationService(registry=registry)
-        report = AttendanceReport(
-            report_type="SPY",
-            rows=(_make_type_a_row(),),
-            summary=ReportSummary(),
-        )
-        svc.transform(report)
-        assert len(calls) == 1
+
+        svc = TransformationService(registry=registry, observers=[SpyObserver()])
+        report = _make_report("TYPE_B", n_rows=1)
+        result = svc.transform(report)
+
+        assert len(events) == 1
+        assert events[0][0] == "fallback"
+        assert events[0][1] == "TYPE_B"
+        assert result.rows == report.rows
 
 
 # ---------------------------------------------------------------------------
